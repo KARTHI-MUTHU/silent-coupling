@@ -1,0 +1,10 @@
+setting,rate,post_kappa_mean,post_kappa_std
+cold start (paper default),80,1.000,0.000
+24 h warm-up,80,0.000,0.000
+24 h warm-up,200,0.000,0.000
+24 h warm-up,400,1.000,0.000
+72 h warm-up,400,0.000,0.000
+"24 h warm-up, a_fb = 0.001",80,1.000,0.000
+"cold start, Agent-1 feedback off",20,0.000,0.000
+"cold start, Agent-1 feedback off",40,0.867,0.340
+"cold start, Agent-1 feedback off",60,1.000,0.000

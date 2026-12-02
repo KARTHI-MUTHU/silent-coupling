@@ -1,0 +1,442 @@
+\documentclass{article}
+\usepackage[preprint]{neurips_2025}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsfonts}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{microtype}
+\usepackage{xcolor}
+\setcitestyle{numbers,square}
+
+\newcommand{\coderepo}{\url{https://github.com/KARTHI-MUTHU/silent-coupling}}
+
+\title{Silent Coupling: Inference-Layer Safety Risks in Independently
+Deployed Clinical AI Agents Under India's DPDP Framework}
+
+\author{%
+  Karthi M\thanks{Corresponding author.}\\
+  Department of Information Technology\\
+  St.\ Joseph's Institute of Technology, Chennai, India\\
+  \texttt{mmuthukarthi@gmail.com}
+  \And
+  Kalpana BN\\
+  Department of Information Technology\\
+  St.\ Joseph's Institute of Technology, Chennai, India\\
+  \texttt{kalpanasbmjc@gmail.com}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+When hospitals procure clinical AI from a common vendor, their agents
+may share infrastructure---prompt caches, retrieval indexes---without
+any direct communication.  This threat-modelling and governance study
+describes two risk pathways: (1)~intra-account KV-cache timing
+side-channels (\emph{confidentiality}), argued from published attacks
+but not tested here, and (2)~feedback loops in adaptive retrieval
+indexes (\emph{integrity}), studied in a Monte Carlo toy model.  In the
+model, a 6\,h burst of anomalous retrievals places a low-relevance
+document in another hospital's top-5 results; ordinary feedback from
+both hospitals, including the affected hospital's own queries, then
+keeps it there for the full 168\,h window, whereas without feedback the
+exposure ends by hour~144.  Whether a burst succeeds depends on its
+strength relative to the feedback that holds incumbent documents in
+place: on a newly built index $\geq\!80$~events/hr always succeed, but
+after 24\,h of ordinary traffic 200~events/hr do not.  We analyse
+India's DPDP Act~2023 and Rules~2025, identify five accountability gaps
+and propose three interventions.  Code: \coderepo.
+\end{abstract}
+
+%---------------------------------------------------------------
+\section{Introduction}
+%---------------------------------------------------------------
+
+Under the Ayushman Bharat Digital Mission (ABDM), over 536,000 health
+facilities are registered with 648+ certified software
+integrators~\cite{pib2026,abdm2024}.  Not every facility deploys
+clinical AI today, but ABDM's Agentic AI Sandbox~\cite{sbxai2024} and
+global trends~\cite{polaris2024,who2021} indicate rapid scaling.  When
+hospitals procure AI-enabled HIS from the same vendor, their agents may
+share one cloud account---and with it prompt caches, retrieval
+indexes and inference endpoints.  The common assumption that such
+agents are mutually isolated can then be unsound.  We describe two
+technical risk pathways and one governance challenge:
+
+\begin{itemize}\setlength\itemsep{1pt}
+\item[\textbf{P1.}] \textbf{Confidentiality:} intra-account KV-cache
+  timing side-channels could leak prompt prefixes across hospital
+  tenants (Section~\ref{sec:p1}).  \emph{Evidence: published attacks on
+  other stacks; not tested here.}
+\item[\textbf{P2.}] \textbf{Integrity:} in retrieval systems with
+  frequency-based ranking, anomalous activity by one tenant can be
+  locked into another tenant's results through a shared mutable index
+  (Section~\ref{sec:p2}).  \emph{Evidence: simulation of a toy model.}
+\item[\textbf{G.}] \textbf{Governance:} the DPDP Act~2023 and
+  Rules~2025 do not clearly allocate responsibility when influence
+  crosses Fiduciary boundaries through shared Processor infrastructure
+  (Section~\ref{sec:dpdp}).
+\end{itemize}
+
+\noindent\textbf{Contributions.}
+(1)~A taxonomy separating confidentiality and integrity pathways in
+shared clinical-AI infrastructure;
+(2)~an open, reproducible simulation of P2 with causal-attribution and
+robustness experiments (Sections~\ref{sec:model}--\ref{sec:results});
+(3)~an analysis of the DPDP Act and Rules that separates statutory
+duties from proposed safeguards (Section~\ref{sec:dpdp}).
+
+%---------------------------------------------------------------
+\section{Background}\label{sec:bg}
+%---------------------------------------------------------------
+
+\textbf{ABDM.}  ABDM routes encrypted, consent-gated FHIR~R4
+records~\cite{abdm2024} but deploys no shared clinical AI; its Health
+Data Management Policy does not mention AI~\cite{hdmp2020}.
+Certified integrators may embed clinical AI through foundation-model
+APIs, creating shared inference infrastructure when one vendor serves
+several hospitals from one cloud account.
+
+\textbf{DPDP.}  The Act assigns accountability to \emph{Data
+Fiduciaries} (Section~2(i)) and \emph{Data Processors}
+(Section~2(k))~\cite{dpdp2023}.  The Rules~2025 were notified on
+13~Nov~2025; Rules~3 and 5--16, including security safeguards (Rule~6)
+and Significant Data Fiduciary (SDF) duties (Rule~13), apply from
+13~May~2027~\cite{dpdprules2025}.
+
+\textbf{Prior work.}  KV-cache timing attacks reconstruct prompts on
+open-source serving stacks~\cite{kvgov2026}; defences include
+per-tenant keys~\cite{kvgov2026} and topology-aware
+isolation~\cite{mirage2026}.  Hallucinations propagate through
+multi-stage agent pipelines~\cite{snowball2026}, and cascades can be
+detected within a single RAG pipeline~\cite{charm2026}.  Collusion
+among healthcare agents~\cite{bashir2025} and agentic-system
+frameworks~\cite{nvidia2025} treat safety as an interaction property.
+Adversarial manipulation of adaptive ranking is
+established~\cite{wang2024}.  Our contribution is not the ranking
+feedback loop itself, but its consequence across \emph{organisational}
+boundaries in clinical AI and for Indian data-protection law.
+
+%---------------------------------------------------------------
+\section{Risk Pathways}\label{sec:pathways}
+%---------------------------------------------------------------
+
+\subsection{P1: Intra-Account KV-Cache Timing Side-Channel}\label{sec:p1}
+
+Amazon Bedrock states that ``your cache is specific to your
+account''~\cite{awsbedrock2024}, so tenants served from one vendor
+account share a cache; AWS recommends tenant-specific prefixes or
+separate accounts for hard isolation~\cite{awscache2026}.  Published
+attacks~\cite{kvgov2026} reconstruct prompts from time-to-first-token
+variation on open-source stacks.  We do not claim Bedrock is
+exploitable: P1 is a plausible, configuration-dependent pathway, not a
+validated vulnerability.
+
+\subsection{P2: Adaptive Retrieval-Index Feedback Loop}\label{sec:p2}
+
+P2 applies \emph{only} to retrieval with mutable ranking state, e.g.\
+Elasticsearch \texttt{function\_score} with a retrieval-count
+\texttt{field\_value\_factor}; a static similarity index is not
+affected.  When such an index is shared, a burst of retrievals of one
+document---from a misconfigured agent at hospital~1 or from a
+deliberate attacker---changes the ranking that hospital~2's agent sees.
+
+%---------------------------------------------------------------
+\section{Method: Formal Model}\label{sec:model}
+%---------------------------------------------------------------
+
+Consider $N$ documents in a shared adaptive index.  Document~$d$ has
+fixed base relevance $b(d)\!\sim\!\mathcal{U}(0.15,0.45)$ and a mutable
+boost $f(d,t)$, giving score $s(d,t)\!=\!b(d)\!+\!f(d,t)$.  Each query
+returns the top-$k$ documents by $s(d,t)\!+\!\epsilon$, with
+$\epsilon\!\sim\!\mathcal{N}(0,\sigma^2)$ drawn per query.  Per hour,
+\begin{equation}
+  f(d,\,t{+}1) = \gamma\bigl[\,f(d,t)
+    + \alpha_{\text{fb}}\,n(d,t)
+    + \alpha_{\text{inj}}\,I(d,t)\,\bigr]
+  \label{eq:recurrence}
+\end{equation}
+where $\gamma$ is hourly decay, $n(d,t)$ counts ordinary retrievals of
+$d$ by both agents in hour~$t$, and $I(d^*,t)\!=\!\lambda_{\text{inj}}$
+for $0\!\le\!t\!<\!6$ (zero otherwise and for $d\!\neq\!d^*$) is the
+injection burst on the target document $d^*$, which has low base
+relevance $b(d^*)\!=\!0.22$.  Top-$k$ membership creates the loop: high
+rank $\to$ more retrievals $\to$ larger boost $\to$ sustained rank.
+All queries in hour~$t$ see scores from the start of the hour.  We
+measure \emph{retrieval exposure}
+\begin{equation}
+  \kappa(t) = \#\{\mathcal{A}_2\text{ queries in hour }t
+    \text{ whose top-}k\text{ contains }d^*\}\,/\,\lambda_2 ,
+  \label{eq:kappa}
+\end{equation}
+which is not a measure of clinical harm or of data leakage.
+
+\textbf{Parameters} (illustrative, not calibrated to clinical
+workloads): $N\!=\!100$, $k\!=\!5$, $\lambda_1\!=\!\lambda_2\!=\!45$
+queries/hr, $\alpha_{\text{fb}}\!=\!\alpha_{\text{inj}}\!=\!0.01$,
+$\gamma\!=\!0.97$, $\sigma\!=\!0.02$; 30 independently seeded trials
+per setting.  A small index suffices to show the mechanism, which
+depends on the top-$k$ boundary rather than on $N$.  Unless stated,
+all boosts start at zero when the burst begins (a newly built index).
+
+%---------------------------------------------------------------
+\section{Results}\label{sec:results}
+%---------------------------------------------------------------
+
+\begin{table}[t]
+\centering\small
+\caption{Exposure $\kappa$ vs.\ burst size on a newly built index.
+Post-burst $\kappa$: mean over hours 12--23 per trial, then mean$\pm$std
+over 30 trials.  No burst: $\kappa\!=\!0$ throughout.}
+\label{tab:threshold}
+\begin{tabular}{lcccc}
+\toprule
+$\lambda_{\text{inj}}$/hr & Peak $\kappa$ (h0--5) & Post-burst $\kappa$
+  & Trials locked in & Mean rank, h6 \\
+\midrule
+20, 40 & 0.000 & $0.000\pm0.000$ & 0/30  & 6.0 \\
+60     & 0.467 & $0.467\pm0.499$ & 14/30 & 3.7 \\
+80, 100& 1.000 & $1.000\pm0.000$ & 30/30 & 1.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering\small
+\begin{minipage}[t]{0.46\linewidth}
+\centering
+\caption{Causal attribution, $\lambda_{\text{inj}}\!=\!80$, mean
+$\kappa$ over 30 trials. (A)~feedback on; (B)~feedback off from h6;
+(C)~no feedback.}
+\label{tab:causal}
+\begin{tabular}{lccc}
+\toprule
+Hour & (A) & (B) & (C) \\
+\midrule
+6   & 1.000 & 1.000 & 1.000 \\
+96  & 1.000 & 1.000 & 0.996 \\
+120 & 1.000 & 0.702 & 0.000 \\
+144 & 1.000 & 0.000 & 0.000 \\
+167 & 1.000 & 0.000 & 0.000 \\
+\bottomrule
+\end{tabular}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.51\linewidth}
+\centering
+\caption{Robustness: post-burst $\kappa$ (h12--23), 30 trials.}
+\label{tab:robust}
+\begin{tabular}{lcc}
+\toprule
+Setting & $\lambda_{\text{inj}}$ & $\kappa$ \\
+\midrule
+New index (Table~\ref{tab:threshold}) & 80  & 1.00 \\
+24\,h warm-up                          & 80  & 0.00 \\
+24\,h warm-up                          & 200 & 0.00 \\
+24\,h warm-up                          & 400 & 1.00 \\
+72\,h warm-up                          & 400 & 0.00 \\
+24\,h warm-up, $\alpha_{\text{fb}}\!=\!0.001$ & 80 & 1.00 \\
+$\mathcal{A}_1$ feedback off           & 40  & 0.87 \\
+\bottomrule
+\end{tabular}
+\end{minipage}
+\end{table}
+
+\textbf{Threshold-like behaviour.}  On a newly built index, exposure
+changes sharply between 40 and 80 events/hr (Table~\ref{tab:threshold}).
+At 60 the outcome is bimodal: in 14 of 30 trials $d^*$ locks into the
+top-5 and in 16 it never enters, hence the large standard deviation.
+Once in, $d^*$ stays for the whole 48\,h window.
+
+\textbf{Causal attribution.}  Without feedback (C), the residual burst
+boost alone keeps $d^*$ exposed for about four days; with feedback
+switched off after the burst (B), exposure ends by hour~144.  Only with
+ongoing feedback (A) does exposure last the full 168\,h
+(Table~\ref{tab:causal}).  Within the simulated conditions, adaptive
+feedback is therefore what sustains long-term coupling.  This is partly
+built into the model: under (A) \emph{any} document in the top-5 stays
+there, so the result shows that a burst can buy a permanent place, not
+that $d^*$ is special.
+
+\textbf{Robustness.}  The 80/hr threshold is not a property of the
+system.  After 24\,h of ordinary traffic the incumbent top-5 documents
+hold large boosts, and 200 events/hr no longer suffice; after 72\,h
+even 400 do not (Table~\ref{tab:robust}).  What matters is the burst's
+boost relative to the feedback protecting incumbents: with
+$\alpha_{\text{fb}}$ ten times smaller, 80 events/hr succeed even after
+warm-up.  Removing $\mathcal{A}_1$'s \emph{ordinary} feedback makes
+coupling easier (threshold $\approx\!40$), so the cross-hospital effect
+comes from the anomalous burst, which everyone's ordinary feedback,
+including $\mathcal{A}_2$'s own, then locks in.  With per-tenant
+feedback state, a burst in $\mathcal{A}_1$'s partition cannot reach
+$\mathcal{A}_2$'s ranking, so $\kappa_2\!=\!0$ by construction; this
+motivates intervention~I2.
+
+%---------------------------------------------------------------
+\section{DPDP Governance Analysis}\label{sec:dpdp}
+%---------------------------------------------------------------
+
+We separate what the Act~\cite{dpdp2023} and Rules~\cite{dpdprules2025}
+require from what we propose.  Section~2(x) defines processing to
+include retrieval and use, so inference on personal data is processing
+even when nothing is stored.
+
+\textbf{G1---No automated-decision right.}  Unlike GDPR
+Art.~22~\cite{gdpr2016}, the Act gives no right to contest an automated
+clinical output; Sections~11--13 cover access, correction and erasure,
+and grievance redressal.
+\textbf{G2---Auditability of transient inference.}  Rule~6 requires
+logs, monitoring and review of access to personal data, kept for one
+year.  Such logs record \emph{who accessed which data}, not the shared
+ranking state that shaped another tenant's output, so cross-tenant
+influence may be impossible to reconstruct.  This is an operational
+gap, not a gap in the definition of processing.
+\textbf{G3---Inference provenance.}  Inferred data can be personal data
+under Section~2(t), but nothing requires a Fiduciary to disclose that
+an output was shaped by another institution's activity.
+\textbf{G4---Cross-tenant responsibility.}  Section~8(1) makes each
+Fiduciary responsible for processing by its Processor.  Section~2(i)
+allows joint Fiduciaries, but hospitals that merely share a vendor do
+not jointly decide purpose and means, and the Act has no sub-processor
+provisions (cf.\ GDPR Art.~28).  Influence that crosses from one
+Fiduciary's patients to another's through a shared Processor has no
+clear owner.
+\textbf{G5---DPIA scope.}  DPIAs, audits and algorithmic due diligence
+are required only of SDFs (Section~10(2)(c); Rule~13(1), 13(3)).  A
+vendor acting as Processor, or a hospital not notified as an SDF, has
+no DPIA duty for clinical AI.
+
+\textbf{Proposed interventions} (not current law).
+\textbf{(I1)}~Guidance on Fiduciary/Processor roles for vendors running
+shared clinical-AI infrastructure.
+\textbf{(I2)}~ABDM certification~\cite{abdm2024} requiring per-tenant
+caches and per-tenant ranking state.
+\textbf{(I3)}~Coupling DPIAs for clinical-AI deployments regardless of
+SDF status, following NITI Aayog principles~\cite{niti2021}.
+
+%---------------------------------------------------------------
+\section{Conclusion}\label{sec:conclusion}
+%---------------------------------------------------------------
+
+Inference-layer coupling is configuration-dependent and addressable.
+In our model, adaptive feedback turns a short anomalous burst into
+long-lasting cross-hospital exposure, and per-tenant state removes it.
+\textbf{Limitations.}  P1 is not tested; P2 is shown only in a toy
+model with illustrative parameters, and its threshold depends on index
+history; $\kappa$ measures retrieval exposure, not clinical harm; we
+claim no observed harm and no exploit of a production system; the legal
+analysis is untested in court.  Code and all tables are reproducible
+from \coderepo.
+
+\smallskip
+\textbf{Acknowledgements.}  We thank the AWS Cloud Club at
+St.~Joseph's Institute of Technology, Chennai.
+
+%---------------------------------------------------------------
+\begin{thebibliography}{99}
+
+\bibitem{abdm2024}
+Ayushman Bharat Digital Mission.
+\newblock Official documentation.
+\newblock \url{https://docs.abdm.gov.in}, 2024.
+
+\bibitem{awsbedrock2024}
+Amazon Web Services.
+\newblock Prompt caching in Amazon Bedrock---User Guide.
+\newblock \url{https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html}, 2024.
+
+\bibitem{awscache2026}
+S.~P.~Kasani and A.~R.~A.~Srinivasan.
+\newblock Four {Amazon Bedrock} inference choices that affect cost.
+\newblock AWS Machine Learning Blog, 12 November 2026.
+
+\bibitem{bashir2025}
+A.~Bashir, T.~A.~Han, and Z.~U.~Shamszaman.
+\newblock Many-to-one adversarial consensus: Exposing multi-agent collusion
+  risks in {AI}-based healthcare.
+\newblock arXiv:2512.03097, 2025.
+
+\bibitem{charm2026}
+S.~Mishra.
+\newblock Cascading hallucination in agentic {RAG}: The {CHARM} framework for
+  detection and mitigation.
+\newblock arXiv:2606.04435, 2026.
+
+\bibitem{dpdp2023}
+Ministry of Electronics and IT (MeitY), Government of India.
+\newblock The Digital Personal Data Protection Act, 2023.
+\newblock Act No.~22 of 2023.
+
+\bibitem{dpdprules2025}
+Ministry of Electronics and IT (MeitY), Government of India.
+\newblock The Digital Personal Data Protection Rules, 2025.
+\newblock Gazette of India, notified 13 November 2025.
+
+\bibitem{gdpr2016}
+European Parliament and Council.
+\newblock Regulation (EU) 2016/679 (GDPR).
+\newblock \emph{Official Journal of the EU}, L~119, 2016.
+
+\bibitem{hdmp2020}
+National Digital Health Mission, Government of India.
+\newblock Health Data Management Policy.
+\newblock \url{https://abdm.gov.in}, 2020.
+
+\bibitem{kvgov2026}
+T.~C.~Addagada.
+\newblock Governing the {KV} cache: Preventing timing side-channel leakage in
+  multi-tenant {LLM} inference.
+\newblock arXiv:2608.09225, 2026.
+
+\bibitem{mirage2026}
+X.~Yan and T.~Zhang.
+\newblock Mirage: Provable defense against {LLM} {KV} cache timing side
+  channels with topology-aware isolation.
+\newblock arXiv:2611.10756, 2026.
+
+\bibitem{niti2021}
+NITI Aayog, Government of India.
+\newblock Responsible {AI} \#AIForAll: Approach document for India, 2021.
+
+\bibitem{nvidia2025}
+S.~Ghosh et al.
+\newblock A safety and security framework for real-world agentic systems.
+\newblock arXiv:2511.21990, 2025.
+
+\bibitem{pib2026}
+Press Information Bureau, Government of India.
+\newblock Ayushman Bharat Digital Mission progress report.
+\newblock PIB release, 24 July 2026.
+
+\bibitem{polaris2024}
+S.~Mukherjee et al.
+\newblock Polaris: A safety-focused {LLM} constellation for healthcare.
+\newblock arXiv:2403.13313, 2024.
+
+\bibitem{sbxai2024}
+Ayushman Bharat Digital Mission.
+\newblock ABDM Agentic AI Sandbox.
+\newblock \url{https://sbxai.abdm.gov.in}, 2024.
+
+\bibitem{snowball2026}
+P.~Singh and B.~Pawar.
+\newblock The hallucination snowball: Modeling error propagation as state
+  transitions in multi-agent {LLM} pipelines.
+\newblock arXiv:2608.14588, 2026.
+
+\bibitem{who2021}
+World Health Organization.
+\newblock Ethics and governance of {AI} for health: {WHO} guidance.
+\newblock WHO, Geneva, 2021.
+
+\bibitem{wang2024}
+Z.~Wang, R.~Balasubramanian, H.~Yuan, C.~Song, M.~Wang, and H.~Wang.
+\newblock Adversarial attacks on online learning to rank with stochastic click
+  models.
+\newblock \emph{Transactions on Machine Learning Research}, 2024.
+
+\end{thebibliography}
+\end{document}
